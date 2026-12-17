@@ -1,0 +1,73 @@
+# Asteroid viewer
+
+An interactive map of the solar system's asteroids and comets: about 1.6 million
+objects, moving through time, in the browser.
+
+There is nothing to install and no build step. It is plain JavaScript and WebGL2,
+plus one Python script (standard library only) that fetches the data.
+
+## Run it
+
+```sh
+python3 tools/update_data.py   # once, to download and pack the catalogue
+python3 -m http.server         # then open http://localhost:8000
+```
+
+The download is about 280 MB and JPL's server can be slow. If it gets interrupted,
+`python3 tools/update_data.py --resume` carries on where it stopped. Run the script
+again whenever you want newly discovered objects.
+
+To host it, copy `index.html`, `style.css`, `src/` and `data/` to any static web
+server, ideally one that compresses `.bin` files.
+
+## Using the map
+
+- Drag to pan, scroll or pinch to zoom, click an object for its details.
+- **Shown** sets how many objects are drawn, from 1,000 to all of them.
+- Search takes names, numbers (`433`) and designations (`2024 YR4`).
+- Keys: space plays and pauses, `/` searches, Esc deselects. With the map focused,
+  arrows pan, `+` and `-` zoom, `0` resets.
+
+Distance from the Sun is on a logarithmic scale, so Mercury and the Kuiper belt fit
+on one screen. The view is from above the ecliptic, and orbits look distorted
+compared with a true-scale plot.
+
+## Accuracy
+
+Every object follows a fixed ellipse; the pull of the planets on it is ignored. In
+spot checks against JPL Horizons that was good to about a degree within 10 years and
+a few degrees at 50. Objects that pass close to a planet can be completely wrong
+afterwards: Apophis is, after its 2029 flyby of Earth. Don't use this to predict
+close approaches.
+
+Planets use JPL's approximate elements and stay within about 0.1° from 1950 to 2050.
+
+Diameters marked "est." are guessed from brightness and can be off by a factor of
+two. Roughly 2,300 objects on open orbits, which never return, are left out.
+
+## How it works
+
+`tools/update_data.py` packs each orbit into 16 bytes, ordered so that the first N
+objects always make a balanced map. The browser streams that file straight into
+graphics memory, and the vertex shader solves every orbit for the current date on
+each frame.
+
+| File | Role |
+|---|---|
+| `src/main.js` | State, input, panels, frame loop |
+| `src/renderer.js` | WebGL: dots, trails, brightness, hit testing |
+| `src/overlay.js` | Planets, scale, labels |
+| `src/orbits.js` | Orbital maths and planet elements |
+| `src/catalog.js` | Loading, unpacking, search |
+| `src/groups.js` | Object types and colours |
+
+The 16-byte layout is described in `pack_object` and read in both `renderer.js` and
+`catalog.js`, so change all three together.
+
+## Credits
+
+Data from the [JPL Small-Body Database](https://ssd.jpl.nasa.gov/tools/sbdb_query.html)
+and JPL's [approximate planet positions](https://ssd.jpl.nasa.gov/planets/approx_pos.html).
+Inspired by Eleanor Lutz's
+[An Orbit Map of the Solar System](https://github.com/eleanorlutz/asteroids_atlas_of_space);
+no code or artwork from it is used here.

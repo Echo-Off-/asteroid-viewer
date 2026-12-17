@@ -1,0 +1,363 @@
+// Draws every object with WebGL2. Orbits are solved in the vertex shader, so a
+// frame only needs a new date; nothing is uploaded after the catalogue loads.
+import { GROUPS } from './groups.js';
+import { EDGE, GAUSS_DEG, KNEE } from './orbits.js';
+
+const STRIDE = 16;
+const TRAIL_SEGMENTS = 14;
+const MAX_TRAILS = 60000;
+const PICK_RADIUS = 9; // CSS pixels
+
+const glsl = (number) => (Number.isInteger(number) ? `${number}.0` : `${number}`);
+
+const ORBIT = `#version 300 es
+precision highp float;
+layout(location = 0) in float aAxis;
+layout(location = 1) in vec4 aShape;  // sqrt(1 - e), i / 180, node / 360, peri / 360
+layout(location = 2) in float aPhase; // signed square root of the mean anomaly
+layout(location = 3) in uvec2 aInfo;  // log diameter, group
+uniform float uDays;
+uniform vec2 uCenter;      // map point at the middle of the viewport
+uniform float uScale;      // device pixels per map unit
+uniform vec2 uViewport;    // device pixels
+uniform int uGroups;       // bit mask of visible groups
+const float TAU = 6.283185307179586;
+const float LOG_EDGE = log(1.0 + ${glsl(EDGE)} / ${glsl(KNEE)});
+
+const vec4 OFFSCREEN = vec4(2.0, 2.0, 2.0, 1.0);
+
+bool hiddenGroup() { return (uGroups >> int(aInfo.y) & 1) == 0; }
+float logKm() { return float(aInfo.x) / 255.0 * 7.0 - 3.0; }
+float dotSize(float pixel) { return clamp(exp2(logKm() * 0.85 - 0.2), 0.8, 8.0) * pixel; }
+
+// Heliocentric position, with the mean anomaly moved back by 'lag' turns.
+vec3 orbit(float lag) {
+  float phase = aPhase * 2.0 - 1.0;
+  float turns = 0.5 * phase * abs(phase) + uDays * (${glsl(GAUSS_DEG)} / 360.0) / (aAxis * sqrt(aAxis)) - lag;
+  float M = (turns - round(turns)) * TAU;
+  float s = aShape.x;
+  float e = 1.0 - s * s;
+  float E = M + 0.85 * e * sign(M);
+  for (int k = 0; k < 6; k++) {
+    float es = e * sin(E), ec = e * cos(E);
+    float f = E - es - M, f1 = 1.0 - ec;
+    E -= f / (f1 - 0.5 * f * es / f1);
+  }
+  float x = aAxis * (cos(E) - e);
+  float y = aAxis * s * sqrt(1.0 + e) * sin(E);
+  float i = aShape.y * TAU * 0.5, n = aShape.z * TAU, w = aShape.w * TAU;
+  float cw = cos(w), sw = sin(w), cn = cos(n), sn = sin(n), ci = cos(i), si = sin(i);
+  return vec3(
+    x * (cw * cn - sw * sn * ci) - y * (sw * cn + cw * sn * ci),
+    x * (cw * sn + sw * cn * ci) - y * (sw * sn - cw * cn * ci),
+    (x * sw + y * cw) * si);
+}
+
+vec4 project(vec3 p) {
+  vec2 map = p.xy / max(length(p.xy), 1e-9) * log(1.0 + length(p) / ${glsl(KNEE)}) / LOG_EDGE;
+  return vec4((map - uCenter) * uScale * 2.0 / uViewport, 0.0, 1.0);
+}
+`;
+
+const COLOR = `
+uniform vec3 uColors[${GROUPS.length}];
+out vec4 vColor;
+`;
+
+const POINT_VS = `${ORBIT}${COLOR}
+uniform float uPixel;  // device pixels per CSS pixel, times a zoom boost
+out float vSize;
+void main() {
+  if (hiddenGroup()) { gl_Position = OFFSCREEN; gl_PointSize = 1.0; return; }
+  gl_Position = project(orbit(0.0));
+  float size = dotSize(uPixel);
+  gl_PointSize = max(size, 1.0);
+  vSize = gl_PointSize;
+  float light = mix(0.45, 1.0, smoothstep(-1.0, 1.5, logKm())) * min(size, 1.0);
+  vColor = vec4(uColors[aInfo.y], light);
+}`;
+
+const POINT_FS = `#version 300 es
+precision highp float;
+in vec4 vColor;
+in float vSize;
+out vec4 color;
+void main() {
+  float edge = length(gl_PointCoord - 0.5) * vSize;
+  float cover = vSize < 2.0 ? 1.0 : clamp(vSize * 0.5 - edge + 0.25, 0.0, 1.0);
+  float light = vColor.a * cover;
+  color = vec4(vColor.rgb * light, light);
+}`;
+
+const TRAIL_VS = `${ORBIT}${COLOR}
+uniform float uTrailLight;
+void main() {
+  if (hiddenGroup()) { gl_Position = OFFSCREEN; return; }
+  // A trail is about 0.4 times as long as the distance from the Sun, so objects
+  // moving fast at the near end of a long orbit get far less time than others.
+  float reach = length(orbit(0.0)) / aAxis;
+  float speed = sqrt(max(2.0 / reach - 1.0, 0.01));
+  float turns = 0.07 * min(1.0, reach / speed);
+  float back = float(gl_VertexID) / ${glsl(TRAIL_SEGMENTS)};
+  gl_Position = project(orbit(back * turns));
+  float fade = (1.0 - back) * (1.0 - back);
+  vColor = vec4(uColors[aInfo.y], uTrailLight * fade * mix(0.35, 1.0, smoothstep(0.0, 2.3, logKm())));
+}`;
+
+const TRAIL_FS = `#version 300 es
+precision highp float;
+in vec4 vColor;
+out vec4 color;
+void main() { color = vec4(vColor.rgb * vColor.a, vColor.a); }`;
+
+// Earlier objects are the more prominent ones, so they win overlaps.
+const PICK_VS = `${ORBIT}
+uniform float uPixel;
+flat out uint vId;
+void main() {
+  if (hiddenGroup()) { gl_Position = OFFSCREEN; gl_PointSize = 1.0; return; }
+  gl_Position = project(orbit(0.0));
+  gl_Position.z = float(gl_VertexID) / 8388608.0 - 1.0;
+  gl_PointSize = max(dotSize(uPixel), 1.0);
+  vId = uint(gl_VertexID + 1);
+}`;
+
+const PICK_FS = `#version 300 es
+precision highp float;
+flat in uint vId;
+out vec4 color;
+void main() {
+  color = vec4(vId & 255u, vId >> 8 & 255u, vId >> 16 & 255u, 255u) / 255.0;
+}`;
+
+const TONE_VS = `#version 300 es
+void main() {
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0;
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`;
+
+// Crowded pixels add up to far more light than a screen can show. Alpha holds
+// the total, so dividing by it gives the average group colour, and a log scale
+// of the total gives the brightness.
+const TONE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uLight;
+uniform vec3 uBackground;
+uniform float uWhite;
+out vec4 color;
+void main() {
+  vec4 light = texelFetch(uLight, ivec2(gl_FragCoord.xy), 0);
+  float shown = min(log(1.0 + 3.0 * light.a) / log(1.0 + 3.0 * uWhite), 1.0);
+  vec3 hue = light.rgb / max(light.a, 1e-4);
+  color = vec4(mix(uBackground, hue * (0.9 + 0.35 * shown), shown), 1.0);
+}`;
+
+export const hexToRgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255);
+
+export class Renderer {
+  constructor(canvas, catalog, background) {
+    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+    if (!gl) throw new Error('This browser or graphics driver does not support WebGL2.');
+    this.gl = gl;
+    this.canvas = canvas;
+    this.catalog = catalog;
+    this.background = hexToRgb(background);
+    this.colors = new Float32Array(GROUPS.flatMap((g) => hexToRgb(g.color)));
+    this.highRange = Boolean(gl.getExtension('EXT_color_buffer_float')
+      || gl.getExtension('EXT_color_buffer_half_float'));
+
+    this.points = this.program(POINT_VS, POINT_FS);
+    this.trails = this.program(TRAIL_VS, TRAIL_FS);
+    this.picker = this.program(PICK_VS, PICK_FS);
+    this.tone = this.program(TONE_VS, TONE_FS);
+
+    this.buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, catalog.count * STRIDE, gl.STATIC_DRAW);
+    this.perVertex = this.layout(0);
+    this.perInstance = this.layout(1);
+    this.empty = gl.createVertexArray();
+
+    this.light = gl.createTexture();
+    this.lightTarget = gl.createFramebuffer();
+    this.lightSize = [0, 0];
+    this.pickSize = 0;
+    this.pickTarget = gl.createFramebuffer();
+    this.pickColor = gl.createRenderbuffer();
+    this.pickDepth = gl.createRenderbuffer();
+    gl.disable(gl.DITHER);
+  }
+
+  program(vertex, fragment) {
+    const { gl } = this;
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+        throw new Error(`Shader failed to compile: ${gl.getShaderInfoLog(shader)}`);
+      }
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+      throw new Error(`Shader failed to link: ${gl.getProgramInfoLog(program)}`);
+    }
+    const uniforms = {};
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) ?? 0;
+    for (let k = 0; k < count; k++) {
+      const { name } = gl.getActiveUniform(program, k);
+      uniforms[name.replace('[0]', '')] = gl.getUniformLocation(program, name);
+    }
+    return { program, uniforms };
+  }
+
+  layout(divisor) {
+    const { gl } = this;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.vertexAttribPointer(0, 1, gl.FLOAT, false, STRIDE, 0);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, true, STRIDE, 4);
+    gl.vertexAttribPointer(2, 1, gl.UNSIGNED_SHORT, true, STRIDE, 12);
+    gl.vertexAttribIPointer(3, 2, gl.UNSIGNED_BYTE, STRIDE, 14);
+    for (let k = 0; k < 4; k++) {
+      gl.enableVertexAttribArray(k);
+      gl.vertexAttribDivisor(k, divisor);
+    }
+    gl.bindVertexArray(null);
+    return vao;
+  }
+
+  upload(start, end) {
+    const { gl } = this;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, start, this.catalog.bytes, start, end - start);
+  }
+
+  resizeLight(width, height) {
+    if (this.lightSize[0] === width && this.lightSize[1] === height) return;
+    const { gl } = this;
+    this.lightSize = [width, height];
+    gl.bindTexture(gl.TEXTURE_2D, this.light);
+    if (this.highRange) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.lightTarget);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.light, 0);
+  }
+
+  /** How many of the first `count` objects are in visible groups. */
+  countVisible(count, groups) {
+    const key = `${count} ${groups}`;
+    if (key !== this.visibleFor) {
+      const { bytes } = this.catalog;
+      let visible = 0;
+      for (let at = 15; at < count * STRIDE; at += STRIDE) visible += groups >> bytes[at] & 1;
+      this.visible = visible;
+      this.visibleFor = key;
+    }
+    return this.visible;
+  }
+
+  /** view: { x, y, scale, zoom, ratio }, scale being device pixels per map unit. */
+  use({ program, uniforms }, scene, viewport, center) {
+    const { gl } = this;
+    const { view } = scene;
+    gl.useProgram(program);
+    gl.uniform1f(uniforms.uDays, scene.days);
+    gl.uniform2fv(uniforms.uCenter, center);
+    gl.uniform1f(uniforms.uScale, view.scale);
+    gl.uniform2fv(uniforms.uViewport, viewport);
+    gl.uniform1i(uniforms.uGroups, scene.groups);
+    if (uniforms.uPixel) gl.uniform1f(uniforms.uPixel, view.ratio * Math.min(view.zoom, 40) ** 0.22);
+    if (uniforms.uColors) gl.uniform3fv(uniforms.uColors, this.colors);
+  }
+
+  draw(scene) {
+    const { gl, canvas } = this;
+    const { view } = scene;
+    const size = [canvas.width, canvas.height];
+    const center = [view.x, view.y];
+    const count = Math.min(scene.count, this.catalog.loaded);
+
+    this.resizeLight(...size);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.lightTarget);
+    gl.viewport(0, 0, ...size);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    if (scene.trails) {
+      const trails = Math.min(count, MAX_TRAILS);
+      this.use(this.trails, scene, size, center);
+      gl.uniform1f(this.trails.uniforms.uTrailLight, 0.3);
+      gl.bindVertexArray(this.perInstance);
+      gl.drawArraysInstanced(gl.LINE_STRIP, 0, TRAIL_SEGMENTS + 1, trails);
+    }
+    this.use(this.points, scene, size, center);
+    gl.bindVertexArray(this.perVertex);
+    gl.drawArrays(gl.POINTS, 0, count);
+
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(this.tone.program);
+    gl.bindTexture(gl.TEXTURE_2D, this.light);
+    gl.uniform1i(this.tone.uniforms.uLight, 0);
+    gl.uniform3fv(this.tone.uniforms.uBackground, this.background);
+    // Roughly the light in the densest part of the belt, so it never clips.
+    const visible = this.countVisible(count, scene.groups);
+    gl.uniform1f(this.tone.uniforms.uWhite, 1.3 + (4 * visible) / (view.scale * view.scale));
+    gl.bindVertexArray(this.empty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** Index of the object nearest a map point, or -1 if none is close. */
+  pick(scene, x, y) {
+    const { gl } = this;
+    const { view } = scene;
+    const size = Math.ceil(PICK_RADIUS * view.ratio) * 2 + 1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickTarget);
+    if (size !== this.pickSize) {
+      this.pickSize = size;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, this.pickColor);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, size, size);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.pickColor);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, this.pickDepth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, size, size);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.pickDepth);
+    }
+    gl.viewport(0, 0, size, size);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    this.use(this.picker, scene, [size, size], [x, y]);
+    gl.bindVertexArray(this.perVertex);
+    gl.drawArrays(gl.POINTS, 0, Math.min(scene.count, this.catalog.loaded));
+    gl.disable(gl.DEPTH_TEST);
+
+    const pixels = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const middle = (size - 1) / 2;
+    let best = -1;
+    let bestDistance = middle * middle + 1;
+    for (let k = 0; k < size * size; k++) {
+      const id = pixels[k * 4] | (pixels[k * 4 + 1] << 8) | (pixels[k * 4 + 2] << 16);
+      if (!id) continue;
+      const distance = (k % size - middle) ** 2 + (Math.floor(k / size) - middle) ** 2;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = id - 1;
+      }
+    }
+    return best;
+  }
+}

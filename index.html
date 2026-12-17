@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asteroid viewer</title>
+<meta name="description" content="An interactive map of every known asteroid and comet on a closed orbit around the Sun.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f24'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%2300a888' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23f6ecd2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="map" tabindex="0" role="application" aria-label="Map of the solar system. Arrow keys pan, plus and minus zoom, 0 resets the view, space plays or pauses."></canvas>
+<canvas id="overlay" aria-hidden="true"></canvas>
+
+<form id="search" role="search" autocomplete="off">
+  <input id="query" type="search" placeholder="Find an asteroid, comet or planet" aria-label="Find an asteroid, comet or planet"
+    role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list" spellcheck="false">
+  <ul id="results" role="listbox" aria-label="Matches" hidden></ul>
+</form>
+
+<details id="legend" class="panel" open>
+  <summary>Objects</summary>
+  <div id="groups"></div>
+  <label class="stack" for="density">
+    <span>Shown <output id="shown" for="density"></output></span>
+    <input id="density" type="range" min="0" max="1" step="0.001">
+  </label>
+  <p class="note">Largest of each type first.</p>
+  <label class="check"><input id="trails" type="checkbox" checked> Trails</label>
+</details>
+
+<section id="details" class="panel" aria-live="polite" hidden>
+  <button id="close" type="button" aria-label="Close details">×</button>
+  <h2 id="name"></h2>
+  <p id="type"></p>
+  <dl id="facts"></dl>
+  <div class="actions">
+    <button id="follow" type="button" aria-pressed="false">Follow</button>
+    <a id="source" target="_blank" rel="noopener">JPL record</a>
+  </div>
+</section>
+
+<div id="zoom">
+  <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+  <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+  <button id="home" type="button">Reset</button>
+</div>
+
+<div id="time">
+  <p id="drift" class="note" hidden>Far from today, positions are typically a few degrees out, and more for objects that have passed close to a planet.</p>
+  <button id="play" type="button">Play</button>
+  <input id="date" type="date" min="1950-01-01" max="2050-01-01" aria-label="Date">
+  <input id="timeline" type="range" step="1" aria-label="Date from 1950 to 2050">
+  <label>Speed
+    <select id="speed">
+      <option value="1">1 day / s</option>
+      <option value="7">1 week / s</option>
+      <option value="30.4375" selected>1 month / s</option>
+      <option value="182.625">6 months / s</option>
+      <option value="365.25">1 year / s</option>
+      <option value="1826.25">5 years / s</option>
+    </select>
+  </label>
+  <button id="today" type="button">Today</button>
+</div>
+
+<p id="status" role="status">Loading the catalogue</p>
+<script>
+  if (location.protocol === 'file:') {
+    document.getElementById('status').textContent =
+      'This page has to be served, not opened as a file. In this folder run: python3 -m http.server';
+  }
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
