@@ -183,6 +183,11 @@ def display_name(row):
     return f"{row['prefix'] or 'C'}/{row['pdes']} ({row['name']})"
 
 
+def is_gone(row):
+    """Comets marked D are lost or destroyed, like Shoemaker-Levy 9."""
+    return row["prefix"] == "D" or re.match(r"\d+D\b", row["pdes"]) is not None
+
+
 def read_objects(rows):
     epochs = collections.Counter(row["epoch"] for row in rows)
     epoch = float(epochs.most_common(1)[0][0])
@@ -191,7 +196,7 @@ def read_objects(rows):
     for row in rows:
         a, e, i, om, w, ma = (number(row[k]) for k in ("a", "e", "i", "om", "w", "ma"))
         # Objects on open orbits never come round again, and have no period.
-        if None in (a, e, i, om, w, ma) or e >= 1 or a <= 0:
+        if is_gone(row) or None in (a, e, i, om, w, ma) or e >= 1 or a <= 0:
             skipped += 1
             continue
         motion = GAUSS / a ** 1.5
@@ -269,7 +274,7 @@ def main():
         "retrieved": retrieved.date().isoformat(),
         "groups": {g.key: counts[i] for i, g in enumerate(GROUPS)},
     }))
-    print(f"{len(objects):,} objects packed; {skipped:,} without a closed orbit skipped.")
+    print(f"{len(objects):,} objects packed; {skipped:,} skipped (open orbits and lost comets).")
 
 
 if __name__ == "__main__":

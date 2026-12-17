@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="map" tabindex="0" role="application" aria-label="Map of the solar system. Arrow keys pan, plus and minus zoom, 0 resets the view, space plays or pauses."></canvas>
+<canvas id="map" tabindex="0" role="application" aria-label="Map of the solar system. Arrow keys pan the flat map or turn the 3D view, where Shift and arrows pan. Plus and minus zoom, 0 resets the view, space plays or pauses."></canvas>
 <canvas id="overlay" aria-hidden="true"></canvas>
 
 <form id="search" role="search" autocomplete="off">
@@ -27,6 +27,7 @@
   </label>
   <p class="note">Largest of each type first.</p>
   <label class="check"><input id="trails" type="checkbox" checked> Trails</label>
+  <label class="check"><input id="real" type="checkbox"> True distances</label>
 </details>
 
 <section id="details" class="panel" aria-live="polite" hidden>
@@ -41,6 +42,10 @@
 </section>
 
 <div id="zoom">
+  <div class="pair" role="group" aria-label="View">
+    <button id="flat" type="button" aria-pressed="true">2D</button>
+    <button id="solid" type="button" aria-pressed="false">3D</button>
+  </div>
   <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
   <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
   <button id="home" type="button">Reset</button>
@@ -63,6 +68,11 @@
   </label>
   <button id="today" type="button">Today</button>
 </div>
+
+<p id="hint" role="status" hidden>
+  <span class="mouse">Drag to turn, right-drag or Shift-drag to move, scroll to zoom.</span>
+  <span class="touch">Drag to turn. Use two fingers to move and zoom.</span>
+</p>
 
 <p id="status" role="status">Loading the catalogue</p>
 <script>

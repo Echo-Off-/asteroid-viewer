@@ -1,5 +1,6 @@
 // Draws every object with WebGL2. Orbits are solved in the vertex shader, so a
 // frame only needs a new date; nothing is uploaded after the catalogue loads.
+import { NEAR } from './camera.js';
 import { GROUPS } from './groups.js';
 import { EDGE, GAUSS_DEG, KNEE } from './orbits.js';
 
@@ -17,8 +18,13 @@ layout(location = 1) in vec4 aShape;  // sqrt(1 - e), i / 180, node / 360, peri 
 layout(location = 2) in float aPhase; // signed square root of the mean anomaly
 layout(location = 3) in uvec2 aInfo;  // log diameter, group
 uniform float uDays;
-uniform vec2 uCenter;      // map point at the middle of the viewport
-uniform float uScale;      // device pixels per map unit
+uniform vec3 uFocus;       // the camera; see camera.js
+uniform mat3 uTurn;
+uniform float uPerspective;
+uniform float uScale;      // device pixels per map unit at the focus
+uniform vec2 uOrigin;      // the focus, in device pixels from the viewport's middle
+uniform float uDepth;      // 0 flat map, 1 solid; see toMap in orbits.js
+uniform float uReal;       // 0 compressed distances, 1 true
 uniform vec2 uViewport;    // device pixels
 uniform int uGroups;       // bit mask of visible groups
 const float TAU = 6.283185307179586;
@@ -53,10 +59,18 @@ vec3 orbit(float lag) {
     (x * sw + y * cw) * si);
 }
 
+// The w of the result is the depth: 1 at the focus, less nearer, more beyond.
 vec4 project(vec3 p) {
-  vec2 map = p.xy / max(length(p.xy), 1e-9) * log(1.0 + length(p) / ${glsl(KNEE)}) / LOG_EDGE;
-  return vec4((map - uCenter) * uScale * 2.0 / uViewport, 0.0, 1.0);
+  float distance = max(length(p), 1e-9);
+  float radius = mix(log(1.0 + distance / ${glsl(KNEE)}) / LOG_EDGE, distance / ${glsl(EDGE)}, uReal);
+  vec3 flatMap = vec3(p.xy / max(length(p.xy), 1e-9), 0.0);
+  vec3 seen = uTurn * (mix(flatMap, p / distance, uDepth) * radius - uFocus);
+  float w = 1.0 - uPerspective * seen.z;
+  float z = w < ${glsl(NEAR)} ? abs(w) + 1.0 : 0.0;  // clipped when too near
+  return vec4((seen.xy * uScale + uOrigin * w) * 2.0 / uViewport, z, w);
 }
+
+float closeness() { return 1.0 / max(gl_Position.w, ${glsl(NEAR)}); }
 `;
 
 const COLOR = `
@@ -70,10 +84,11 @@ out float vSize;
 void main() {
   if (hiddenGroup()) { gl_Position = OFFSCREEN; gl_PointSize = 1.0; return; }
   gl_Position = project(orbit(0.0));
-  float size = dotSize(uPixel);
+  float size = dotSize(uPixel) * clamp(closeness(), 0.6, 2.2);
   gl_PointSize = max(size, 1.0);
   vSize = gl_PointSize;
-  float light = mix(0.45, 1.0, smoothstep(-1.0, 1.5, logKm())) * min(size, 1.0);
+  float light = mix(0.45, 1.0, smoothstep(-1.0, 1.5, logKm())) * min(size, 1.0)
+    * clamp(closeness(), 0.35, 1.3);
   vColor = vec4(uColors[aInfo.y], light);
 }`;
 
@@ -101,7 +116,8 @@ void main() {
   float back = float(gl_VertexID) / ${glsl(TRAIL_SEGMENTS)};
   gl_Position = project(orbit(back * turns));
   float fade = (1.0 - back) * (1.0 - back);
-  vColor = vec4(uColors[aInfo.y], uTrailLight * fade * mix(0.35, 1.0, smoothstep(0.0, 2.3, logKm())));
+  vColor = vec4(uColors[aInfo.y], uTrailLight * fade * mix(0.35, 1.0, smoothstep(0.0, 2.3, logKm()))
+    * clamp(closeness(), 0.35, 1.3));
 }`;
 
 const TRAIL_FS = `#version 300 es
@@ -117,8 +133,8 @@ flat out uint vId;
 void main() {
   if (hiddenGroup()) { gl_Position = OFFSCREEN; gl_PointSize = 1.0; return; }
   gl_Position = project(orbit(0.0));
-  gl_Position.z = float(gl_VertexID) / 8388608.0 - 1.0;
-  gl_PointSize = max(dotSize(uPixel), 1.0);
+  if (gl_Position.z == 0.0) gl_Position.z = (float(gl_VertexID) / 8388608.0 - 1.0) * gl_Position.w;
+  gl_PointSize = max(dotSize(uPixel) * clamp(closeness(), 0.6, 2.2), 1.0);
   vId = uint(gl_VertexID + 1);
 }`;
 
@@ -267,14 +283,19 @@ export class Renderer {
     return this.visible;
   }
 
-  /** view: { x, y, scale, zoom, ratio }, scale being device pixels per map unit. */
-  use({ program, uniforms }, scene, viewport, center) {
+  /** Set up a program. The focus lands `origin` device pixels from the middle. */
+  use({ program, uniforms }, scene, viewport, origin) {
     const { gl } = this;
-    const { view } = scene;
+    const { view, camera } = scene;
     gl.useProgram(program);
     gl.uniform1f(uniforms.uDays, scene.days);
-    gl.uniform2fv(uniforms.uCenter, center);
-    gl.uniform1f(uniforms.uScale, view.scale);
+    gl.uniform3fv(uniforms.uFocus, camera.focus);
+    gl.uniformMatrix3fv(uniforms.uTurn, false, camera.turn);
+    gl.uniform1f(uniforms.uPerspective, camera.perspective);
+    gl.uniform1f(uniforms.uScale, camera.scale * view.ratio);
+    gl.uniform2fv(uniforms.uOrigin, origin);
+    gl.uniform1f(uniforms.uDepth, view.depth);
+    gl.uniform1f(uniforms.uReal, view.real);
     gl.uniform2fv(uniforms.uViewport, viewport);
     gl.uniform1i(uniforms.uGroups, scene.groups);
     if (uniforms.uPixel) gl.uniform1f(uniforms.uPixel, view.ratio * Math.min(view.zoom, 40) ** 0.22);
@@ -283,9 +304,9 @@ export class Renderer {
 
   draw(scene) {
     const { gl, canvas } = this;
-    const { view } = scene;
+    const { view, camera } = scene;
     const size = [canvas.width, canvas.height];
-    const center = [view.x, view.y];
+    const origin = [0, (camera.height / 2 - camera.center[1]) * view.ratio];
     const count = Math.min(scene.count, this.catalog.loaded);
 
     this.resizeLight(...size);
@@ -298,12 +319,12 @@ export class Renderer {
 
     if (scene.trails) {
       const trails = Math.min(count, MAX_TRAILS);
-      this.use(this.trails, scene, size, center);
+      this.use(this.trails, scene, size, origin);
       gl.uniform1f(this.trails.uniforms.uTrailLight, 0.3);
       gl.bindVertexArray(this.perInstance);
       gl.drawArraysInstanced(gl.LINE_STRIP, 0, TRAIL_SEGMENTS + 1, trails);
     }
-    this.use(this.points, scene, size, center);
+    this.use(this.points, scene, size, origin);
     gl.bindVertexArray(this.perVertex);
     gl.drawArrays(gl.POINTS, 0, count);
 
@@ -314,16 +335,18 @@ export class Renderer {
     gl.uniform1i(this.tone.uniforms.uLight, 0);
     gl.uniform3fv(this.tone.uniforms.uBackground, this.background);
     // Roughly the light in the densest part of the belt, so it never clips.
+    // Seen edge on, the same objects fill a smaller part of the screen.
     const visible = this.countVisible(count, scene.groups);
-    gl.uniform1f(this.tone.uniforms.uWhite, 1.3 + (4 * visible) / (view.scale * view.scale));
+    gl.uniform1f(this.tone.uniforms.uWhite, 1.3
+      + ((4 + 4 * Math.sin(view.pitch)) * visible) / (camera.scale * view.ratio) ** 2);
     gl.bindVertexArray(this.empty);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  /** Index of the object nearest a map point, or -1 if none is close. */
+  /** Index of the object nearest a point in CSS pixels, or -1 if none is close. */
   pick(scene, x, y) {
     const { gl } = this;
-    const { view } = scene;
+    const { view, camera } = scene;
     const size = Math.ceil(PICK_RADIUS * view.ratio) * 2 + 1;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickTarget);
     if (size !== this.pickSize) {
@@ -339,7 +362,8 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
-    this.use(this.picker, scene, [size, size], [x, y]);
+    const origin = [(camera.center[0] - x) * view.ratio, (y - camera.center[1]) * view.ratio];
+    this.use(this.picker, scene, [size, size], origin);
     gl.bindVertexArray(this.perVertex);
     gl.drawArrays(gl.POINTS, 0, Math.min(scene.count, this.catalog.loaded));
     gl.disable(gl.DEPTH_TEST);

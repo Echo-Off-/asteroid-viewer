@@ -22,15 +22,23 @@ server, ideally one that compresses `.bin` files.
 
 ## Using the map
 
-- Drag to pan, scroll or pinch to zoom, click an object for its details.
+- **2D** is a flat map seen from above. Drag to pan, scroll or pinch to zoom, click
+  an object for its details.
+- **3D** shows how far orbits tilt out of the plane. Drag to turn; right-drag,
+  Shift-drag or use two fingers to move. A dotted line drops from the selected object
+  to the plane of Earth's orbit, and its orbit is fainter where it runs below.
+  Add `#3d` to the address to start here.
+- **True distances** turns off the compressed scale described below.
 - **Shown** sets how many objects are drawn, from 1,000 to all of them.
 - Search takes names, numbers (`433`) and designations (`2024 YR4`).
 - Keys: space plays and pauses, `/` searches, Esc deselects. With the map focused,
-  arrows pan, `+` and `-` zoom, `0` resets.
+  arrows pan (in 3D they turn, and Shift with arrows pans), `+` and `-` zoom, `0`
+  resets.
 
-Distance from the Sun is on a logarithmic scale, so Mercury and the Kuiper belt fit
-on one screen. The view is from above the ecliptic, and orbits look distorted
-compared with a true-scale plot.
+Distance from the Sun is normally on a logarithmic scale, so Mercury and the Kuiper
+belt fit on one screen. That distorts the shape of orbits, but not directions: in 3D,
+an orbit tilted by 10° looks tilted by 10°. The flat map places each object at its
+full distance from the Sun, even if some of that is above or below the plane.
 
 ## Accuracy
 
@@ -43,7 +51,8 @@ close approaches.
 Planets use JPL's approximate elements and stay within about 0.1° from 1950 to 2050.
 
 Diameters marked "est." are guessed from brightness and can be off by a factor of
-two. Roughly 2,300 objects on open orbits, which never return, are left out.
+two. Roughly 2,300 objects are left out: those on open orbits, which never return, and
+comets that are lost or destroyed.
 
 ## How it works
 
@@ -57,6 +66,7 @@ each frame.
 | `src/main.js` | State, input, panels, frame loop |
 | `src/renderer.js` | WebGL: dots, trails, brightness, hit testing |
 | `src/overlay.js` | Planets, scale, labels |
+| `src/camera.js` | The 2D and 3D view, shared by the two above |
 | `src/orbits.js` | Orbital maths and planet elements |
 | `src/catalog.js` | Loading, unpacking, search |
 | `src/groups.js` | Object types and colours |

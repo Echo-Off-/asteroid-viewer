@@ -80,6 +80,9 @@ input[type="range"] { width: 100%; margin: 0; min-height: 24px; }
 
 #zoom { position: fixed; right: var(--gap); bottom: 84px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 #zoom button { min-width: 40px; }
+.pair { display: flex; margin-bottom: 6px; }
+.pair button:first-child { border-radius: 6px 0 0 6px; border-right: 0; }
+.pair button:last-child { border-radius: 0 6px 6px 0; }
 
 #time {
   position: fixed; left: 0; right: 0; bottom: 0;
@@ -107,7 +110,20 @@ input[type="range"] { width: 100%; margin: 0; min-height: 24px; }
 }
 #status.corner { top: var(--gap); transform: translateX(-50%); padding: 6px 12px; font-size: 12px; color: var(--ink-soft); }
 
+#hint {
+  position: fixed; top: var(--gap); left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 32px);
+  padding: 8px 14px; text-align: center; pointer-events: none;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
+}
+#hint .touch { display: none; }
+@media (pointer: coarse) {
+  #hint .touch { display: inline; }
+  #hint .mouse { display: none; }
+}
+
 @media (max-width: 760px) {
+  #hint { top: 56px; }
   :root { --gap: 10px; }
   #search { width: auto; right: var(--gap); }
   #query { font-size: 16px; }

@@ -1,9 +1,10 @@
+import { NEAR, makeCamera } from './camera.js';
 import { Catalog } from './catalog.js';
 import { GROUPS } from './groups.js';
 import { Overlay } from './overlay.js';
 import { Renderer } from './renderer.js';
 import {
-  KM_PER_AU, PLANETS, dateToJd, jdToDate, periodYears, planetElements,
+  EDGE, KM_PER_AU, PLANETS, dateToJd, jdToDate, mapRadius, periodYears, planetElements,
   planetPosition, propagate, toMap,
 } from './orbits.js';
 
@@ -17,6 +18,9 @@ const LAST_DAY = dateToJd(new Date(Date.UTC(2050, 0, 1)));
 const EARTH = 2;
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 300;
+const MAX_ZOOM_REAL = 2000; // true distances leave the inner planets tiny
+const TILT = 1.08; // radians, where the 3D view starts
+const TURN_SPEED = 0.006; // radians per pixel dragged
 const MIN_SHOWN = 1000;
 const DEFAULT_SHOWN = 30000;
 const DRIFT_NOTE_DAYS = 10 * 365.25;
@@ -32,7 +36,10 @@ const state = {
   selected: null, // { index } or { planet }
   hover: null,
   follow: false,
-  view: { x: 0, y: 0, zoom: 1, scale: 1, ratio: 1 },
+  solid: false, // 3D rather than the flat map
+  real: false, // true rather than compressed distances
+  // What is on screen now; depth and real run from 0 to 1 while it changes.
+  view: { x: 0, y: 0, z: 0, zoom: 1, yaw: 0, pitch: 0, depth: 0, real: 0, ratio: 1 },
 };
 
 let catalog;
@@ -41,7 +48,8 @@ let overlay;
 let frameRequest = 0;
 let lastFrame = 0;
 let lastFacts = 0;
-let flight = null;
+let flight = null; // a move of the focus and zoom, which any drag interrupts
+let morph = null; // a change between 2D and 3D or between scales, which runs to the end
 let pointer = null; // last mouse position, waiting to be hit-tested
 let settle = 0;
 let settled = false;
@@ -52,8 +60,12 @@ const fit = () => {
   const { clientWidth: w, clientHeight: h } = canvas;
   return (Math.min(w, h - BAR_HEIGHT) / 2) * 0.96;
 };
-const cssScale = () => fit() * state.view.zoom;
-const homeView = () => ({ x: 0, y: -BAR_HEIGHT / 2 / fit(), zoom: 1 });
+const camera = () => makeCamera(
+  state.view, canvas.clientWidth, canvas.clientHeight,
+  (canvas.clientHeight - BAR_HEIGHT) / 2, fit());
+
+// The whole system, or with true distances everything out to Jupiter.
+const homeZoom = () => (state.real ? EDGE / 6.4 : 1) * (state.solid ? 1.2 : 1);
 
 function resize() {
   const ratio = Math.min(devicePixelRatio || 1, 2);
@@ -65,57 +77,128 @@ function resize() {
   invalidate();
 }
 
-const toMapPoint = (x, y) => [
-  state.view.x + (x - canvas.clientWidth / 2) / cssScale(),
-  state.view.y - (y - canvas.clientHeight / 2) / cssScale(),
-];
-
-function zoomAt(factor, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
+function moveFocus([dx, dy, dz]) {
   const { view } = state;
+  view.x += dx;
+  view.y += dy;
+  view.z += dz;
+  const limit = 2 + 60 * view.real;
+  const shrink = Math.min(1, limit / Math.hypot(view.x, view.y, view.z));
+  view.x *= shrink;
+  view.y *= shrink;
+  view.z *= shrink;
+}
+
+function zoomAt(factor, x, y) {
+  const { view } = state;
+  const { center, step } = camera();
   flight = null;
-  const [mx, my] = toMapPoint(x, y);
-  view.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.zoom * factor));
-  if (!state.follow) {
-    view.x = mx - (x - canvas.clientWidth / 2) / cssScale();
-    view.y = my + (y - canvas.clientHeight / 2) / cssScale();
-    keepInReach();
+  const limit = state.real ? MAX_ZOOM_REAL : MAX_ZOOM;
+  const zoom = Math.min(limit, Math.max(MIN_ZOOM, view.zoom * factor));
+  if (!state.follow && x !== undefined) {
+    const share = 1 - view.zoom / zoom;
+    moveFocus(step((x - center[0]) * share, (y - center[1]) * share));
   }
+  view.zoom = zoom;
   invalidate();
 }
 
 function pan(dx, dy) {
   flight = null;
   setFollow(false);
-  state.view.x -= dx / cssScale();
-  state.view.y += dy / cssScale();
-  keepInReach();
+  moveFocus(camera().step(-dx, -dy));
   invalidate();
 }
 
-function keepInReach() {
-  const { view } = state;
-  const reach = Math.hypot(view.x, view.y);
-  if (reach > 2) {
-    view.x *= 2 / reach;
-    view.y *= 2 / reach;
-  }
+function turn(dx, dy) {
+  if (morph) return;
+  state.view.yaw += dx * TURN_SPEED;
+  state.view.pitch = Math.min(Math.PI, Math.max(0, state.view.pitch - dy * TURN_SPEED));
+  invalidate();
+}
+
+/** Animate parts of the view. Returns a function that steps it and reports the end. */
+function animate(target, time) {
+  const from = { ...state.view };
+  const start = performance.now();
+  return (now) => {
+    const t = calm ? 1 : Math.min(1, Math.max(0, (now - start) / time));
+    const ease = t * t * (3 - 2 * t);
+    for (const [key, to] of Object.entries(target())) {
+      state.view[key] = key === 'zoom'
+        ? from.zoom * (to / from.zoom) ** ease : from[key] + (to - from[key]) * ease;
+    }
+    return t === 1;
+  };
 }
 
 function flyTo(target) {
-  const { x, y, zoom } = state.view;
-  flight = { from: { x, y, zoom }, target, start: performance.now(), time: calm ? 0 : 700 };
+  flight = animate(target, 700);
   invalidate();
 }
 
-function stepFlight(now) {
-  const t = flight.time ? Math.min(1, (now - flight.start) / flight.time) : 1;
-  const ease = t * t * (3 - 2 * t);
-  const { from } = flight;
-  const to = typeof flight.target === 'function' ? flight.target() : flight.target;
-  state.view.x = from.x + (to.x - from.x) * ease;
-  state.view.y = from.y + (to.y - from.y) * ease;
-  state.view.zoom = from.zoom * (to.zoom / from.zoom) ** ease;
-  if (t === 1) flight = null;
+const focusOn = (target) => {
+  const [x, y, z] = toMap(positionOf(target), state.view);
+  return { x, y, z };
+};
+
+function morphTo(target) {
+  // Turn back the short way round, not through every lap the view has made.
+  state.view.yaw = Math.atan2(Math.sin(state.view.yaw), Math.cos(state.view.yaw));
+  morph = animate(() => target, 900);
+  invalidate();
+}
+
+/** The selected object, if the view is centred on it. */
+function centred() {
+  if (!state.selected) return null;
+  const { project, center } = camera();
+  const [x, y] = project(toMap(positionOf(state.selected), state.view));
+  return Math.hypot(x - center[0], y - center[1]) < 40 ? state.selected : null;
+}
+
+const restingAngle = () => ({ yaw: state.solid ? 0.35 : 0, pitch: state.solid ? TILT : 0 });
+
+function setSolid(solid) {
+  state.solid = solid;
+  $('flat').setAttribute('aria-pressed', !solid);
+  $('solid').setAttribute('aria-pressed', solid);
+  history.replaceState(null, '', solid ? '#3d' : location.pathname + location.search);
+  const subject = centred();
+  const { x, y, zoom } = state.view;
+  // Seen whole, keep it whole: each view has its own best size.
+  const whole = Math.hypot(x, y) < 0.01 && Math.abs(zoom / homeZoom() - 1) < 0.25;
+  flyTo(() => ({ ...(subject ? focusOn(subject) : { x, y, z: 0 }), zoom: whole ? homeZoom() : zoom }));
+  morphTo({ ...restingAngle(), depth: solid ? 1 : 0, real: state.real ? 1 : 0 });
+  showHint(solid);
+}
+
+function setReal(real) {
+  state.real = real;
+  const subject = centred();
+  let zoom = homeZoom();
+  if (subject) {
+    // Keep the object the same distance from the Sun on screen.
+    const distance = Math.hypot(...positionOf(subject));
+    const ratio = mapRadius(distance, real ? 0 : 1) / mapRadius(distance, real ? 1 : 0);
+    zoom = Math.min(real ? MAX_ZOOM_REAL : MAX_ZOOM, Math.max(MIN_ZOOM, state.view.zoom * ratio));
+  }
+  flyTo(() => ({ ...(subject ? focusOn(subject) : { x: 0, y: 0, z: 0 }), zoom }));
+  const { yaw, pitch } = state.view;
+  morphTo({ ...(morph ? restingAngle() : { yaw, pitch }), depth: state.solid ? 1 : 0, real: real ? 1 : 0 });
+}
+
+function goHome() {
+  setFollow(false);
+  flyTo(() => ({ x: 0, y: 0, z: 0, zoom: homeZoom() }));
+  morphTo({ ...restingAngle(), depth: state.solid ? 1 : 0, real: state.real ? 1 : 0 });
+}
+
+let hintTimer = 0;
+function showHint(show) {
+  clearTimeout(hintTimer);
+  $('hint').hidden = !show;
+  if (show) hintTimer = setTimeout(() => showHint(false), 7000);
 }
 
 // ---------------------------------------------------------------- frame
@@ -131,8 +214,7 @@ const positionOf = (target) => (target.planet !== undefined
   : propagate(catalog.elements(target.index), days()));
 
 function scene() {
-  state.view.scale = cssScale() * state.view.ratio;
-  return { ...state, days: days(), labels: true, settled };
+  return { ...state, days: days(), camera: camera(), labels: true, settled };
 }
 
 function frame(now) {
@@ -144,10 +226,12 @@ function frame(now) {
     if (state.jd === LAST_DAY) setPlaying(false);
     showDate();
   }
+  // The morph goes first: where things are on the map depends on it.
+  if (morph?.(now)) morph = null;
   if (flight) {
-    stepFlight(now);
+    if (flight(now)) flight = null;
   } else if (state.follow && state.selected) {
-    [state.view.x, state.view.y] = toMap(positionOf(state.selected));
+    Object.assign(state.view, focusOn(state.selected));
   }
 
   if (pointer) {
@@ -160,7 +244,7 @@ function frame(now) {
   overlay.draw(current, now);
   if (state.selected && now - lastFacts > 120) showFacts(now);
 
-  if (state.playing || flight) {
+  if (state.playing || flight || morph) {
     invalidate();
   } else if (!settled) {
     // Labels update at intervals; make sure the last frame has the right ones.
@@ -176,19 +260,19 @@ function frame(now) {
 
 function hitTest(x, y) {
   const current = scene();
-  const [mx, my] = toMapPoint(x, y);
   let best = null;
-  let bestDistance = 12 / cssScale();
+  let bestDistance = 12;
   PLANETS.forEach((_, planet) => {
-    const [px, py] = toMap(planetPosition(planet, state.jd));
-    const distance = Math.hypot(px - mx, py - my);
-    if (distance < bestDistance) {
+    const [px, py, depth] = current.camera.project(
+      toMap(planetPosition(planet, state.jd), state.view));
+    const distance = Math.hypot(px - x, py - y);
+    if (depth > NEAR && distance < bestDistance) {
       bestDistance = distance;
       best = { planet };
     }
   });
   if (best) return best;
-  const index = renderer.pick(current, mx, my);
+  const index = renderer.pick(current, x, y);
   return index < 0 ? null : { index };
 }
 
@@ -273,6 +357,10 @@ function showFacts(now) {
   }
   facts.push(['Closest to Sun', `${round(el.a * (1 - el.e))} au`]);
   facts.push(['Farthest', `${round(el.a * (1 + el.e))} au`]);
+  if (target.planet !== EARTH) {
+    const height = Math.abs(here[2]);
+    facts.push([here[2] < 0 ? 'Below plane' : 'Above plane', `${height.toFixed(2)} au`]);
+  }
   facts.push(['Tilt', `${Math.abs(el.i).toFixed(1)}°`]);
 
   $('name').textContent = planet ? PLANETS[target.planet].name : catalog.title(target.index);
@@ -300,10 +388,8 @@ function dot(color) {
 
 function goTo(target) {
   select(target);
-  flyTo(() => {
-    const [x, y] = toMap(positionOf(target));
-    return { x, y, zoom: 4 };
-  });
+  const zoom = Math.max(state.view.zoom, homeZoom() * 4);
+  flyTo(() => ({ ...focusOn(target), zoom }));
 }
 
 // ---------------------------------------------------------------- controls
@@ -429,6 +515,8 @@ function setUpLegend() {
     state.trails = $('trails').checked;
     invalidate();
   });
+  $('real').checked = false;
+  $('real').addEventListener('change', () => setReal($('real').checked));
   if (innerWidth <= 760) $('legend').open = false;
 }
 
@@ -451,6 +539,7 @@ function setUpMap() {
   const pointers = new Map();
   let travelled = 0;
   let pinch = 0;
+  let sliding = false; // right button or Shift moves the 3D view instead of turning it
 
   const spread = () => {
     const [a, b] = [...pointers.values()];
@@ -463,7 +552,8 @@ function setUpMap() {
   };
 
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 && !(event.button === 2 && state.solid)) return;
+    sliding = event.button === 2 || event.shiftKey;
     canvas.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 1) travelled = 0;
@@ -486,10 +576,12 @@ function setUpMap() {
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     travelled += Math.hypot(dx, dy);
     if (travelled < 5) return;
+    showHint(false);
     canvas.classList.add('dragging');
     pointer = null;
     state.hover = null;
-    pan(dx / pointers.size, dy / pointers.size);
+    if (state.solid && pointers.size === 1 && !sliding) turn(dx, dy);
+    else pan(dx / pointers.size, dy / pointers.size);
     if (pointers.size === 2) {
       const { gap, x, y } = spread();
       if (pinch > 0 && gap > 0) zoomAt(gap / pinch, x, y);
@@ -497,9 +589,12 @@ function setUpMap() {
     }
   });
   canvas.addEventListener('pointerup', (event) => {
-    if (release(event) && travelled < 5) select(hitTest(event.clientX, event.clientY));
+    if (release(event) && travelled < 5 && event.button === 0) select(hitTest(event.clientX, event.clientY));
   });
   canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('contextmenu', (event) => {
+    if (state.solid) event.preventDefault();
+  });
   canvas.addEventListener('pointerleave', () => {
     pointer = null;
     state.hover = null;
@@ -514,7 +609,11 @@ function setUpMap() {
   canvas.addEventListener('keydown', (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const steps = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] };
-    if (steps[event.key]) pan(...steps[event.key]);
+    if (steps[event.key]) {
+      const [dx, dy] = steps[event.key];
+      if (state.solid && !event.shiftKey) turn(dx / 4, dy / 4);
+      else pan(dx, dy);
+    }
     else if (event.key === '+' || event.key === '=') zoomAt(1.3);
     else if (event.key === '-') zoomAt(1 / 1.3);
     else if (event.key === '0') $('home').click();
@@ -524,21 +623,18 @@ function setUpMap() {
 
   $('zoom-in').addEventListener('click', () => zoomAt(1.6));
   $('zoom-out').addEventListener('click', () => zoomAt(1 / 1.6));
-  $('home').addEventListener('click', () => {
-    setFollow(false);
-    flyTo(homeView());
-  });
+  $('home').addEventListener('click', goHome);
+  $('flat').addEventListener('click', () => setSolid(false));
+  $('solid').addEventListener('click', () => setSolid(true));
   $('close').addEventListener('click', () => select(null));
   $('follow').addEventListener('click', () => {
     const follow = !state.follow;
     setFollow(follow);
     flight = null;
     if (follow) {
-      const zoom = Math.max(4, state.view.zoom);
-      flyTo(() => {
-        const [x, y] = toMap(positionOf(state.selected));
-        return { x, y, zoom };
-      });
+      const zoom = Math.max(homeZoom() * 4, state.view.zoom);
+      const target = state.selected;
+      flyTo(() => ({ ...focusOn(target), zoom }));
     }
   });
 
@@ -591,7 +687,7 @@ async function start() {
   setUpSearch();
   setUpMap();
   resize();
-  Object.assign(state.view, homeView());
+  if (location.hash === '#3d') setSolid(true);
   showDate();
   setPlaying(state.playing);
 

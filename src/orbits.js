@@ -5,18 +5,27 @@ export const GAUSS_DEG = 0.9856076686; // degrees per day for a 1 au orbit
 export const KM_PER_AU = 149597870.7;
 const RAD = Math.PI / 180;
 
-// Distances on the map are compressed: log(1 + r / KNEE), scaled so that
-// EDGE au sits at 1.
+// Distances on the map are normally compressed: log(1 + r / KNEE), scaled so
+// that EDGE au sits at 1. `real` blends from that (0) to true distances (1).
 export const KNEE = 0.15;
 export const EDGE = 70;
 const LOG_EDGE = Math.log(1 + EDGE / KNEE);
-export const mapRadius = (au) => Math.log(1 + au / KNEE) / LOG_EDGE;
+export function mapRadius(au, real) {
+  const compressed = Math.log(1 + au / KNEE) / LOG_EDGE;
+  return compressed + (au / EDGE - compressed) * real;
+}
 
-/** Position to map coordinates. Map radius depends on the true 3D distance. */
-export function toMap([x, y, z]) {
-  const flat = Math.hypot(x, y) || 1e-9;
-  const scale = mapRadius(Math.hypot(x, y, z)) / flat;
-  return [x * scale, y * scale];
+/**
+ * Position to map space. In 3D (depth 1) directions are true and only the
+ * distance changes. The flat map (depth 0) lays each object down on the plane,
+ * still at its full distance from the Sun.
+ */
+export function toMap([x, y, z], { depth, real }) {
+  const distance = Math.hypot(x, y, z) || 1e-9;
+  const radius = mapRadius(distance, real);
+  const solid = (radius / distance) * depth;
+  const flat = (radius / (Math.hypot(x, y) || 1e-9)) * (1 - depth);
+  return [x * (solid + flat), y * (solid + flat), z * solid];
 }
 
 /** Eccentric anomaly from mean anomaly, both in radians. */

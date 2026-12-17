@@ -1,4 +1,5 @@
 // The 2D canvas above the WebGL map: planets, orbits, scale and labels.
+import { NEAR } from './camera.js';
 import { GROUPS } from './groups.js';
 import {
   PLANETS, mapRadius, planetElements, positionAt, propagate, solveKepler, toMap,
@@ -31,7 +32,9 @@ const REGIONS = [
 ];
 
 const overlaps = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
-const planetSize = (index) => 1.6 + Math.log10(PLANETS[index].diameter / 1000) * 2.1;
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const planetSize = (index, depth) =>
+  (1.6 + Math.log10(PLANETS[index].diameter / 1000) * 2.1) * clamp(1 / depth, 0.7, 1.8);
 
 export class Overlay {
   constructor(canvas, catalog) {
@@ -58,74 +61,110 @@ export class Overlay {
     this.chosenAt = -Infinity;
   }
 
-  toScreen([x, y]) {
-    const { view, width, height } = this;
-    return [width / 2 + (x - view.x) * this.scale, height / 2 - (y - view.y) * this.scale];
+  /** Screen position and depth of a position in au. */
+  toScreen(position) {
+    return this.camera.project(toMap(position, this.view));
   }
 
   objectOnScreen(index, days) {
-    return this.toScreen(toMap(propagate(this.catalog.elements(index), days)));
+    return this.toScreen(propagate(this.catalog.elements(index), days));
   }
 
-  inside([x, y], margin = 0) {
-    return x > -margin && y > -margin && x < this.width + margin && y < this.height + margin;
+  inside([x, y, depth], margin = 0) {
+    return depth > NEAR
+      && x > -margin && y > -margin && x < this.width + margin && y < this.height + margin;
+  }
+
+  /** Add a line through screen points, broken where it passes the camera. */
+  trace(points, from = 0, to = points.length - 1) {
+    let drawing = false;
+    for (let k = from; k <= to; k++) {
+      const [x, y, depth] = points[k];
+      if (depth <= NEAR) drawing = false;
+      else if (drawing) this.context.lineTo(x, y);
+      else {
+        this.context.moveTo(x, y);
+        drawing = true;
+      }
+    }
   }
 
   draw(scene, now) {
     const { context: c, canvas } = this;
-    const { view } = scene;
+    const { view, camera } = scene;
     this.view = view;
-    this.scale = view.scale / view.ratio; // CSS pixels per map unit
-    this.width = canvas.width / view.ratio;
-    this.height = canvas.height / view.ratio;
+    this.camera = camera;
+    this.width = camera.width;
+    this.height = camera.height;
     c.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
     c.clearRect(0, 0, this.width, this.height);
     c.lineJoin = 'round';
     this.boxes = [];
 
     const planets = PLANETS.map((_, k) => planetElements(k, scene.jd));
-    const spots = planets.map((el) => this.toScreen(toMap(propagate(el, 0))));
+    const spots = planets.map((el) => this.toScreen(propagate(el, 0)));
 
     this.drawScale();
     planets.forEach((el, k) => this.drawPlanetOrbit(el, scene.selected?.planet === k));
-    if (scene.selected?.index !== undefined) this.drawSelectedOrbit(scene.selected.index);
+    if (scene.selected?.index !== undefined) this.drawSelectedOrbit(scene.selected.index, scene.days);
     this.drawBodies(spots);
     this.drawRegions(scene, planets[JUPITER]);
     if (scene.labels) this.drawLabels(scene, now);
     this.drawMarkers(scene, spots);
   }
 
+  /** Distance marks: a ruled cross on the flat map, rings on the plane in 3D. */
   drawScale() {
-    const { context: c } = this;
-    const [sx, sy] = this.toScreen([0, 0]);
-    c.strokeStyle = 'rgba(163, 174, 208, 0.22)';
+    const { context: c, camera } = this;
+    const { depth, real } = this.view;
+    const onPlane = (au, turn) => {
+      const r = mapRadius(au, real);
+      return camera.project([Math.cos(turn * 2 * Math.PI) * r, Math.sin(turn * 2 * Math.PI) * r, 0]);
+    };
+    c.strokeStyle = '#a3aed0';
     c.lineWidth = 1;
-    c.beginPath();
-    c.moveTo(0, sy); c.lineTo(this.width, sy);
-    c.moveTo(sx, 0); c.lineTo(sx, this.height);
-    let last = 12;
-    const labels = [];
-    for (const au of TICKS) {
-      const r = mapRadius(au) * this.scale;
-      for (const side of [-1, 1]) {
-        c.moveTo(sx + side * r, sy - 4); c.lineTo(sx + side * r, sy + 4);
-        c.moveTo(sx - 4, sy + side * r); c.lineTo(sx + 4, sy + side * r);
+    if (depth < 1) {
+      const [sx, sy] = camera.project([0, 0, 0]);
+      c.globalAlpha = 0.22 * (1 - depth);
+      c.beginPath();
+      c.moveTo(0, sy); c.lineTo(this.width, sy);
+      c.moveTo(sx, 0); c.lineTo(sx, this.height);
+      for (const au of TICKS) {
+        const r = mapRadius(au, real) * camera.scale;
+        for (const side of [-1, 1]) {
+          c.moveTo(sx + side * r, sy - 4); c.lineTo(sx + side * r, sy + 4);
+          c.moveTo(sx - 4, sy + side * r); c.lineTo(sx + 4, sy + side * r);
+        }
       }
-      if (r - last > 34) {
-        labels.push([au, r]);
-        last = r;
-      }
+      c.stroke();
     }
-    c.stroke();
     c.font = `10px ${FONT}`;
     c.textAlign = 'center';
     c.textBaseline = 'top';
-    for (const [au, r] of labels) {
-      for (const side of [-1, 1]) {
-        this.text(`${au.toLocaleString()} au`, sx + side * r, sy + 7, '#a3aed0');
-        this.boxes.push([sx + side * r - 18, sy + 4, sx + side * r + 18, sy + 20]);
+    let last = 12;
+    for (const au of TICKS) {
+      const r = mapRadius(au, real) * camera.scale;
+      if (r - last < 34) continue;
+      last = r;
+      if (depth > 0 && r < this.width * 8) {
+        const steps = 120;
+        c.globalAlpha = 0.16 * depth;
+        c.beginPath();
+        this.trace(Array.from({ length: steps + 1 }, (_, k) => onPlane(au, k / steps)));
+        c.stroke();
+      }
+      c.globalAlpha = 1;
+      for (const turn of [0, 0.5]) {
+        const spot = onPlane(au, turn);
+        if (!this.inside(spot)) continue;
+        const [x, y] = spot;
+        const box = [x - 18, y + 4, x + 18, y + 20];
+        if (this.boxes.some((other) => overlaps(box, other))) continue;
+        this.text(`${au.toLocaleString()} au`, x, y + 7, '#a3aed0');
+        this.boxes.push(box);
       }
     }
+    c.globalAlpha = 1;
   }
 
   text(string, x, y, color) {
@@ -144,13 +183,13 @@ export class Overlay {
     const { context: c } = this;
     const steps = Math.min(1440, Math.round(180 * Math.sqrt(Math.max(1, this.view.zoom))));
     const here = solveKepler(el.M * RAD, el.e);
-    const point = (k) => this.toScreen(toMap(positionAt(el, here - (k / steps) * 2 * Math.PI)));
+    const point = (k) => this.toScreen(positionAt(el, here - (k / steps) * 2 * Math.PI));
     const points = Array.from({ length: steps + 1 }, (_, k) => point(k));
     const stroke = (from, to, alpha, width) => {
       c.globalAlpha = alpha;
       c.lineWidth = width;
       c.beginPath();
-      for (let k = from; k <= to; k++) c.lineTo(...points[k]);
+      this.trace(points, from, to);
       c.stroke();
     };
     c.strokeStyle = PLANET;
@@ -163,49 +202,112 @@ export class Overlay {
     c.globalAlpha = 1;
   }
 
-  drawSelectedOrbit(index) {
+  /** The whole orbit, fainter where it runs below the plane of Earth's orbit. */
+  drawSelectedOrbit(index, days) {
     const { context: c } = this;
     const el = this.catalog.elements(index);
     const steps = 720;
-    c.strokeStyle = GROUPS[this.catalog.group(index)].color;
-    c.lineWidth = 1.6;
-    c.beginPath();
+    const above = [];
+    const points = [];
     for (let k = -steps; k <= steps; k++) {
       // Long thin orbits need most of their points close to the Sun.
       const t = k / steps;
-      const E = Math.PI * (el.e > 0.8 ? t ** 3 : t);
-      c.lineTo(...this.toScreen(toMap(positionAt(el, E))));
+      const position = positionAt(el, Math.PI * (el.e > 0.8 ? t ** 3 : t));
+      above.push(position[2] >= 0);
+      points.push(this.toScreen(position));
     }
+    const { color } = GROUPS[this.catalog.group(index)];
+    let start = 0;
+    for (let k = 1; k < points.length; k++) {
+      if (k < points.length - 1 && above[k] === above[start]) continue;
+      c.beginPath();
+      this.trace(points, start, k);
+      c.globalAlpha = 0.7; // a dark edge, to stand out from its own belt
+      c.strokeStyle = GROUND;
+      c.lineWidth = 5;
+      c.stroke();
+      c.globalAlpha = above[start] ? 1 : 1 - 0.55 * this.view.depth;
+      c.strokeStyle = color;
+      c.lineWidth = 1.8;
+      c.stroke();
+      start = k;
+    }
+    c.globalAlpha = 1;
+    if (this.view.depth > 0) this.drawStem(toMap(propagate(el, days), this.view));
+  }
+
+  /** A line straight up or down to the plane, to show an object's height. */
+  drawStem([x, y, z]) {
+    const { context: c, camera } = this;
+    const foot = camera.project([x, y, 0]);
+    c.strokeStyle = '#ffffff';
+    c.globalAlpha = 0.7 * this.view.depth;
+    c.lineWidth = 1;
+    c.setLineDash([3, 3]);
+    c.beginPath();
+    this.trace([camera.project([x, y, z]), foot]);
     c.stroke();
+    c.setLineDash([]);
+    if (foot[2] > NEAR) {
+      c.beginPath(); c.arc(foot[0], foot[1], 2.5, 0, 7); c.stroke();
+    }
+    c.globalAlpha = 1;
   }
 
   drawBodies(spots) {
     const { context: c } = this;
-    const [sx, sy] = this.toScreen([0, 0]);
-    const glow = c.createRadialGradient(sx, sy, 2, sx, sy, 22);
-    glow.addColorStop(0, 'rgba(246, 236, 210, 0.55)');
-    glow.addColorStop(1, 'rgba(246, 236, 210, 0)');
-    c.fillStyle = glow;
-    c.beginPath(); c.arc(sx, sy, 22, 0, 7); c.fill();
-    c.fillStyle = '#fffaf0';
-    c.beginPath(); c.arc(sx, sy, 6, 0, 7); c.fill();
+    const sun = this.camera.project([0, 0, 0]);
+    const drawSun = () => {
+      const [x, y] = sun;
+      const glow = c.createRadialGradient(x, y, 2, x, y, 22);
+      glow.addColorStop(0, 'rgba(246, 236, 210, 0.55)');
+      glow.addColorStop(1, 'rgba(246, 236, 210, 0)');
+      c.fillStyle = glow;
+      c.beginPath(); c.arc(x, y, 22, 0, 7); c.fill();
+      c.fillStyle = '#fffaf0';
+      c.beginPath(); c.arc(x, y, 6, 0, 7); c.fill();
+    };
 
     c.font = `600 12px ${FONT}`;
     c.textAlign = 'left';
     c.textBaseline = 'middle';
-    spots.forEach(([x, y], k) => {
-      if (!this.inside([x, y], 80)) return;
-      const r = planetSize(k);
+    // Farthest first, so nearer ones cover them.
+    const order = [...spots.keys()].sort((a, b) => spots[b][2] - spots[a][2]);
+    let sunDrawn = !this.inside(sun, 30);
+    for (const k of order) {
+      const [x, y, depth] = spots[k];
+      if (!sunDrawn && depth < sun[2]) {
+        drawSun();
+        sunDrawn = true;
+      }
+      if (!this.inside(spots[k], 80)) continue;
+      const r = planetSize(k, depth);
       c.fillStyle = GROUND;
       c.beginPath(); c.arc(x, y, r + 2, 0, 7); c.fill();
       c.fillStyle = PLANET;
       c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+      this.boxes.push([x - r - 2, y - r - 2, x + r + 2, y + r + 2]);
+    }
+    if (!sunDrawn) drawSun();
+
+    // Nearest first. A name goes wherever there is room beside its planet.
+    const names = [];
+    for (const k of order.reverse()) {
+      const [x, y, depth] = spots[k];
+      if (!this.inside(spots[k], 80)) continue;
       const label = PLANETS[k].name.toUpperCase();
       const width = this.measure(label);
-      const left = x + r + 6 + width > this.width ? x - r - 6 - width : x + r + 6;
-      this.text(label, left, y, PLANET);
-      this.boxes.push([Math.min(left, x - r) - 2, y - 9, Math.max(left + width, x + r) + 4, y + 9]);
-    });
+      const gap = planetSize(k, depth) + 6;
+      const places = [[x + gap, y], [x - gap - width, y],
+        [x - width / 2, y - gap - 6], [x - width / 2, y + gap + 6]];
+      const boxes = places.map(([left, middle]) => [left - 3, middle - 9, left + width + 3, middle + 9]);
+      const free = boxes.findIndex((box) =>
+        box[0] > 0 && box[2] < this.width && !names.some((other) => overlaps(box, other)));
+      if (free < 0) continue;
+      names.push(boxes[free]);
+      this.text(label, ...places[free], PLANET);
+    }
+    this.boxes.push(...names);
   }
 
   measure(text) {
@@ -221,37 +323,57 @@ export class Overlay {
   drawRegions(scene, jupiter) {
     const [jx, jy] = propagate(jupiter, 0);
     const jupiterAngle = Math.atan2(jy, jx) / RAD;
-    const fade = Math.min(1, Math.max(0, (6 - this.view.zoom) / 2));
-    if (!fade) return;
-    const { context: c } = this;
-    const center = this.toScreen([0, 0]);
+    const { context: c, camera } = this;
     const taken = [];
     c.font = `600 12px ${FONT}`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     for (const region of REGIONS) {
       if (!(scene.groups >> region.group & 1)) continue;
-      const radius = mapRadius(region.au) * this.scale;
+      const radius = mapRadius(region.au, this.view.real);
+      const size = (radius * camera.scale * 2) / Math.min(this.width, this.height);
       const angle = (region.angle + (region.jupiter ? jupiterAngle : 0)) * RAD;
-      taken.push(...this.arcText(region.text, center, radius, angle, fade) ?? []);
+      taken.push(...this.arcText(region.text, radius, angle, clamp(4 - size, 0, 1)) ?? []);
     }
     this.boxes.push(...taken);
   }
 
-  arcText(text, [cx, cy], radius, angle, alpha) {
-    const { context: c } = this;
+  /** Text along a circle on the plane, however the plane is tilted. */
+  arcText(text, radius, angle, alpha) {
+    const { context: c, camera } = this;
+    if (!alpha) return null;
     const spacing = 1.5;
     const widths = [...text].map((letter) => this.measure(letter) + spacing);
     const total = widths.reduce((a, b) => a + b, 0);
-    if (total > radius * 2) return;
-    // Read left to right: clockwise above the Sun, anticlockwise below it.
-    const turn = Math.sin(angle) >= 0 ? -1 : 1;
-    let at = angle - (turn * total) / 2 / radius;
-    const letters = [...text].map((letter, k) => {
-      const here = at + (turn * widths[k]) / 2 / radius;
-      at += (turn * widths[k]) / radius;
-      return { letter, here, x: cx + Math.cos(here) * radius, y: cy - Math.sin(here) * radius };
+
+    // Measure the arc on screen, running clockwise as seen from the north.
+    const half = 40;
+    const points = Array.from({ length: half * 2 + 1 }, (_, k) => {
+      const at = angle - ((k - half) / half) * 1.1;
+      return camera.project([Math.cos(at) * radius, Math.sin(at) * radius, 0]);
     });
+    if (!this.inside(points[half], 100) || points.some((p) => p[2] <= NEAR)) return null;
+    if (points[half + 1][0] < points[half - 1][0]) points.reverse(); // read left to right
+    const lengths = [0];
+    for (let k = 1; k < points.length; k++) {
+      lengths.push(lengths[k - 1]
+        + Math.hypot(points[k][0] - points[k - 1][0], points[k][1] - points[k - 1][1]));
+    }
+    let at = lengths[half] - total / 2;
+    if (at < 0 || at + total > lengths.at(-1)) return null;
+    let segment = 1;
+    const letters = [...text].map((letter, k) => {
+      const middle = at + widths[k] / 2;
+      at += widths[k];
+      while (lengths[segment] < middle) segment++;
+      const [x0, y0] = points[segment - 1];
+      const [x1, y1] = points[segment];
+      const t = (middle - lengths[segment - 1]) / (lengths[segment] - lengths[segment - 1]);
+      return {
+        letter, x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, turn: Math.atan2(y1 - y0, x1 - x0),
+      };
+    });
+
     // Fade out while a planet passes by.
     for (const { x, y } of letters) {
       for (const [left, top, right, bottom] of this.boxes) {
@@ -259,12 +381,11 @@ export class Overlay {
         alpha = Math.min(alpha, Math.max(0, gap / 14));
       }
     }
-    if (!alpha) return;
-    const taken = letters.map(({ x, y }) => [x - 8, y - 8, x + 8, y + 8]);
-    for (const { letter, here, x, y } of letters) {
+    if (!alpha) return null;
+    for (const { letter, x, y, turn } of letters) {
       c.save();
       c.translate(x, y);
-      c.rotate(turn < 0 ? Math.PI / 2 - here : -Math.PI / 2 - here);
+      c.rotate(turn);
       c.globalAlpha = alpha * 0.85;
       c.strokeStyle = GROUND;
       c.lineWidth = 4;
@@ -274,7 +395,7 @@ export class Overlay {
       c.fillText(letter, 0, 0);
       c.restore();
     }
-    return taken;
+    return letters.map(({ x, y }) => [x - 8, y - 8, x + 8, y + 8]);
   }
 
   drawLabels(scene, now) {
@@ -286,8 +407,8 @@ export class Overlay {
     const skip = scene.selected?.index;
     for (const index of this.chosen) {
       if (index === skip || index === scene.hover?.index) continue;
-      const [x, y] = this.objectOnScreen(index, scene.days);
-      this.text(this.catalog.names.get(index), x + 8, y, '#cdd6ee');
+      const [x, y, depth] = this.objectOnScreen(index, scene.days);
+      if (depth > NEAR) this.text(this.catalog.names.get(index), x + 8, y, '#cdd6ee');
     }
   }
 
@@ -298,7 +419,7 @@ export class Overlay {
     const keep = situation === this.chosenFor ? this.chosen : [];
     this.chosenFor = situation;
     this.chosenAt = now;
-    const limit = Math.round((this.width * this.height) / 20000);
+    const limit = Math.round(((this.width * this.height) / 20000) * (1 - 0.3 * this.view.depth));
     const shown = Math.min(scene.count, this.catalog.loaded);
     const boxes = [...this.boxes];
     if (scene.selected?.index !== undefined) {
@@ -312,8 +433,9 @@ export class Overlay {
       if (index >= shown || seen.has(index)) return;
       seen.add(index);
       if (!(scene.groups >> this.catalog.group(index) & 1)) return;
-      const [x, y] = this.objectOnScreen(index, scene.days);
-      if (!this.inside([x, y])) return;
+      const spot = this.objectOnScreen(index, scene.days);
+      if (!this.inside(spot)) return;
+      const [x, y] = spot;
       const box = [x - 5, y - 8, x + 14 + this.measure(this.catalog.names.get(index)), y + 8];
       if (boxes.some((other) => overlaps(box, other))) return;
       boxes.push(box);
@@ -336,8 +458,10 @@ export class Overlay {
     const mark = (target, filled) => {
       if (!target) return;
       const planet = target.planet !== undefined;
-      const [x, y] = planet ? spots[target.planet] : this.objectOnScreen(target.index, scene.days);
-      const radius = planet ? planetSize(target.planet) + 5 : 8;
+      const [x, y, depth] = planet
+        ? spots[target.planet] : this.objectOnScreen(target.index, scene.days);
+      if (depth <= NEAR) return;
+      const radius = planet ? planetSize(target.planet, depth) + 5 : 8;
       if (filled && !planet) {
         c.fillStyle = GROUPS[this.catalog.group(target.index)].color;
         c.beginPath(); c.arc(x, y, 3.5, 0, 7); c.fill();
