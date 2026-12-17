@@ -13,8 +13,8 @@ const canvas = $('map');
 const overlayCanvas = $('overlay');
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const FIRST_DAY = dateToJd(new Date(Date.UTC(1950, 0, 1)));
-const LAST_DAY = dateToJd(new Date(Date.UTC(2050, 0, 1)));
+const FIRST_DAY = dateToJd(new Date(Date.UTC(1800, 0, 1)));
+const LAST_DAY = dateToJd(new Date(Date.UTC(2100, 0, 1)));
 const EARTH = 2;
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 300;
@@ -23,7 +23,11 @@ const TILT = 1.08; // radians, where the 3D view starts
 const TURN_SPEED = 0.006; // radians per pixel dragged
 const MIN_SHOWN = 1000;
 const DEFAULT_SHOWN = 30000;
-const DRIFT_NOTE_DAYS = 10 * 365.25;
+// How well things are placed, by years from the orbits' date.
+const DRIFT_NOTES = [
+  [50, 'This far from today, asteroids are only roughly placed. Planets are accurate.'],
+  [10, 'Asteroids are typically a few degrees out here. Planets are accurate.'],
+];
 const BAR_HEIGHT = 68;
 
 const state = {
@@ -285,7 +289,10 @@ function showDate() {
   if (document.activeElement !== $('date') && $('date').value !== text) $('date').value = text;
   $('timeline').value = state.jd;
   $('timeline').setAttribute('aria-valuetext', text);
-  $('drift').hidden = !catalog || Math.abs(days()) < DRIFT_NOTE_DAYS;
+  const years = catalog ? Math.abs(days()) / 365.25 : 0;
+  const note = DRIFT_NOTES.find(([from]) => years >= from)?.[1] ?? '';
+  if ($('drift').textContent !== note) $('drift').textContent = note;
+  $('drift').hidden = !note;
 }
 
 function setPlaying(playing) {
@@ -530,6 +537,7 @@ function setUpTime() {
   });
   $('date').addEventListener('blur', showDate);
   $('play').addEventListener('click', () => setPlaying(!state.playing));
+  $('earliest').addEventListener('click', () => setDate(FIRST_DAY));
   $('today').addEventListener('click', () => setDate(dateToJd(new Date())));
   $('speed').addEventListener('change', () => { state.speed = Number($('speed').value); });
   state.speed = Number($('speed').value);

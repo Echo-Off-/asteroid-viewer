@@ -97,7 +97,7 @@ input[type="range"] { width: 100%; margin: 0; min-height: 24px; }
 #timeline { flex: 1; min-width: 80px; }
 #drift {
   position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
-  width: max-content; max-width: min(440px, calc(100vw - 32px));
+  width: max-content; max-width: calc(100vw - 32px);
   padding: 6px 10px; text-align: center;
   background: var(--ground); border-radius: 6px;
 }
@@ -123,7 +123,8 @@ input[type="range"] { width: 100%; margin: 0; min-height: 24px; }
 }
 
 @media (max-width: 760px) {
-  #hint { top: 56px; }
+  #hint { top: 56px; z-index: 1; }
+  #drift { position: fixed; top: 56px; bottom: auto; }
   :root { --gap: 10px; }
   #search { width: auto; right: var(--gap); }
   #query { font-size: 16px; }
@@ -132,10 +133,11 @@ input[type="range"] { width: 100%; margin: 0; min-height: 24px; }
   #details { top: auto; bottom: 118px; left: var(--gap); width: auto; background: var(--ground); z-index: 1; }
   #time { flex-wrap: wrap; gap: 8px; }
   #time label { font-size: 0; gap: 0; }
-  #timeline { order: 5; flex-basis: 100%; }
+  #timeline { order: 1; flex: 1 1 50%; }
+  #earliest, #today { order: 2; }
   #date { flex: 1; min-width: 0; padding: 0 4px 0 8px; font-size: 13px; }
   #time select { max-width: 100px; padding: 0 2px; font-size: 13px; }
   #play { min-width: 58px; }
-  #play, #today { padding: 0 8px; font-size: 13px; }
+  #play, #earliest, #today { padding: 0 8px; font-size: 13px; }
   #status.corner { top: 56px; }
 }

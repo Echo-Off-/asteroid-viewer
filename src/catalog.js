@@ -1,4 +1,6 @@
 // Loads the files written by tools/update_data.py and unpacks single objects.
+import { GROUPS } from './groups.js';
+import { campOffset } from './orbits.js';
 
 const STRIDE = 16;
 const PROVISIONAL = /^(\d{4})\s*([A-Z])([A-Z])(\d*)$/;
@@ -97,7 +99,7 @@ export class Catalog {
     const at = index * 8 + 2;
     const unit = (k) => this.u16[at + k] / 65535;
     const phase = unit(4) * 2 - 1; // signed square root, see phase16
-    return {
+    const el = {
       a: this.f32[index * 4],
       e: 1 - unit(0) ** 2,
       i: unit(1) * 180,
@@ -105,6 +107,9 @@ export class Catalog {
       peri: unit(3) * 360,
       M: phase * Math.abs(phase) * 180,
     };
+    const { camp } = GROUPS[this.group(index)];
+    if (camp) el.offset = campOffset(el, camp, this.meta.epoch);
+    return el;
   }
 
   designation(index) {

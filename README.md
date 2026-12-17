@@ -46,13 +46,25 @@ full distance from the Sun, even if some of that is above or below the plane.
 
 ## Accuracy
 
-Every object follows a fixed ellipse; the pull of the planets on it is ignored. In
-spot checks against JPL Horizons that was good to about a degree within 10 years and
-a few degrees at 50. Objects that pass close to a planet can be completely wrong
-afterwards: Apophis is, after its 2029 flyby of Earth. Don't use this to predict
+Dates run from 1800 to 2100. Planets stay within 0.25° of JPL Horizons throughout.
+
+Everything else follows a fixed ellipse, ignoring the pull of the planets, so it gets
+less accurate away from today. These are typical errors from spot checks against
+Horizons, with around 14 objects of each type (60 for the trojans):
+
+| | 2050 | 2100 | 1950 | 1900 | 1800 |
+|---|---|---|---|---|---|
+| Main belt | 1° | 4° | 3° | 5° | 11° |
+| Near-Earth | 1° | 7° | 4° | 14° | 61° |
+| Jupiter trojans | 1° | 4° | 4° | 2° | 5° |
+| Trans-Neptunian | 0° | 0° | 0° | 1° | 1° |
+
+Single objects can be far worse, above all near-Earth ones that have passed close to
+a planet: Apophis is wrong after its 2029 flyby of Earth. Don't use this to predict
 close approaches.
 
-Planets use JPL's approximate elements and stay within about 0.1° from 1950 to 2050.
+Jupiter's trojans are the exception to the fixed ellipses. Jupiter holds them in two
+camps, so they are drawn swaying slowly around a point 60° ahead of or behind it.
 
 Diameters marked "est." are guessed from brightness and can be off by a factor of
 two. Roughly 2,300 objects are left out: those on open orbits, which never return, and

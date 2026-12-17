@@ -59,13 +59,39 @@ export function positionAt({ a, e, i, node, peri }, E) {
 export const motion = (a) => GAUSS_DEG / a ** 1.5; // degrees per day
 export const periodYears = (a) => a ** 1.5;
 
-/** Position `days` after the elements' epoch, where M is the mean anomaly. */
-export function propagate(el, days) {
-  return positionAt(el, solveKepler((el.M + motion(el.a) * days) * RAD, el.e));
+// Jupiter's trojans keep pace with it, swaying slowly around a point 60 degrees
+// ahead (the Greek camp) or behind. Left to their own periods they would drift
+// right out of their camps within decades. The sway really takes from about 145
+// years up, depending on its width; 155 fitted JPL Horizons well for 60 of them.
+export const JUPITER_MOTION = 3034.74612775 / 36525; // degrees per day
+export const SWAY_RATE = 360 / (155 * 365.25);
+export const jupiterLongitude = (jd) => 34.39644051 + JUPITER_MOTION * (jd - 2451545);
+
+/** How far a trojan is ahead of the middle of its camp, which is at +-60. */
+export function campOffset({ M, node, peri }, camp, epoch) {
+  const offset = M + node + peri - jupiterLongitude(epoch) - camp;
+  return offset - 360 * Math.round(offset / 360);
 }
 
-// JPL's approximate elements for 1800-2050, each with its change per century:
-// a, e, inclination, mean longitude, longitude of perihelion, node.
+/** Degrees of mean anomaly covered in `days`. */
+function advance({ a, offset }, days) {
+  if (offset === undefined) return motion(a) * days;
+  const phase = SWAY_RATE * days * RAD;
+  return JUPITER_MOTION * days + offset * (Math.cos(phase) - 1)
+    + ((motion(a) - JUPITER_MOTION) / (SWAY_RATE * RAD)) * Math.sin(phase);
+}
+
+/**
+ * Position `days` after the elements' epoch, where M is the mean anomaly.
+ * Trojans also have an `offset`, from campOffset.
+ */
+export function propagate(el, days) {
+  return positionAt(el, solveKepler((el.M + advance(el, days)) * RAD, el.e));
+}
+
+// JPL's approximate elements, each with its change per century: a, e,
+// inclination, mean longitude, longitude of perihelion, node. JPL fitted them to
+// 1800-2050; checked against Horizons they stay within 0.25 degrees to 2100.
 // https://ssd.jpl.nasa.gov/planets/approx_pos.html
 const PLANET_TABLE = [
   ['Mercury', 4879, [0.38709927, 0.20563593, 7.00497902, 252.2503235, 77.45779628, 48.33076593],

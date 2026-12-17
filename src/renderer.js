@@ -2,7 +2,9 @@
 // frame only needs a new date; nothing is uploaded after the catalogue loads.
 import { NEAR } from './camera.js';
 import { GROUPS } from './groups.js';
-import { EDGE, GAUSS_DEG, KNEE } from './orbits.js';
+import {
+  EDGE, GAUSS_DEG, JUPITER_MOTION, KNEE, SWAY_RATE, jupiterLongitude,
+} from './orbits.js';
 
 const STRIDE = 16;
 const TRAIL_SEGMENTS = 14;
@@ -11,6 +13,8 @@ const PICK_RADIUS = 9; // CSS pixels
 
 const glsl = (number) => (Number.isInteger(number) ? `${number}.0` : `${number}`);
 
+const CAMPS = GROUPS.map((group) => glsl((group.camp ?? 0) / 360)).join(', ');
+
 const ORBIT = `#version 300 es
 precision highp float;
 layout(location = 0) in float aAxis;
@@ -18,6 +22,7 @@ layout(location = 1) in vec4 aShape;  // sqrt(1 - e), i / 180, node / 360, peri 
 layout(location = 2) in float aPhase; // signed square root of the mean anomaly
 layout(location = 3) in uvec2 aInfo;  // log diameter, group
 uniform float uDays;
+uniform float uJupiter;    // Jupiter's mean longitude on day 0, in turns
 uniform vec3 uFocus;       // the camera; see camera.js
 uniform mat3 uTurn;
 uniform float uPerspective;
@@ -30,16 +35,30 @@ uniform int uGroups;       // bit mask of visible groups
 const float TAU = 6.283185307179586;
 const float LOG_EDGE = log(1.0 + ${glsl(EDGE)} / ${glsl(KNEE)});
 
+const float CAMPS[${GROUPS.length}] = float[](${CAMPS});
 const vec4 OFFSCREEN = vec4(2.0, 2.0, 2.0, 1.0);
 
 bool hiddenGroup() { return (uGroups >> int(aInfo.y) & 1) == 0; }
 float logKm() { return float(aInfo.x) / 255.0 * 7.0 - 3.0; }
 float dotSize(float pixel) { return clamp(exp2(logKm() * 0.85 - 0.2), 0.8, 8.0) * pixel; }
 
+// Turns covered since day 0. Trojans sway around their camp; see orbits.js.
+float advance(float start) {
+  float rate = ${glsl(GAUSS_DEG / 360)} / (aAxis * sqrt(aAxis));
+  float camp = CAMPS[aInfo.y];
+  if (camp == 0.0) return uDays * rate;
+  float offset = start + aShape.z + aShape.w - uJupiter - camp;
+  offset -= round(offset);
+  float phase = uDays * ${glsl(SWAY_RATE / 360)} * TAU;
+  return uDays * ${glsl(JUPITER_MOTION / 360)} + offset * (cos(phase) - 1.0)
+    + (rate - ${glsl(JUPITER_MOTION / 360)}) / (${glsl(SWAY_RATE / 360)} * TAU) * sin(phase);
+}
+
 // Heliocentric position, with the mean anomaly moved back by 'lag' turns.
 vec3 orbit(float lag) {
   float phase = aPhase * 2.0 - 1.0;
-  float turns = 0.5 * phase * abs(phase) + uDays * (${glsl(GAUSS_DEG)} / 360.0) / (aAxis * sqrt(aAxis)) - lag;
+  float start = 0.5 * phase * abs(phase);
+  float turns = start + advance(start) - lag;
   float M = (turns - round(turns)) * TAU;
   float s = aShape.x;
   float e = 1.0 - s * s;
@@ -289,6 +308,7 @@ export class Renderer {
     const { view, camera } = scene;
     gl.useProgram(program);
     gl.uniform1f(uniforms.uDays, scene.days);
+    gl.uniform1f(uniforms.uJupiter, (jupiterLongitude(this.catalog.meta.epoch) / 360) % 1);
     gl.uniform3fv(uniforms.uFocus, camera.focus);
     gl.uniformMatrix3fv(uniforms.uTurn, false, camera.turn);
     gl.uniform1f(uniforms.uPerspective, camera.perspective);

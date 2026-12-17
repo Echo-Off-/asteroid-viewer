@@ -52,10 +52,10 @@
 </div>
 
 <div id="time">
-  <p id="drift" class="note" hidden>Far from today, positions are typically a few degrees out, and more for objects that have passed close to a planet.</p>
+  <p id="drift" class="note" hidden></p>
   <button id="play" type="button">Play</button>
-  <input id="date" type="date" min="1950-01-01" max="2050-01-01" aria-label="Date">
-  <input id="timeline" type="range" step="1" aria-label="Date from 1950 to 2050">
+  <input id="date" type="date" min="1800-01-01" max="2100-01-01" aria-label="Date">
+  <input id="timeline" type="range" step="1" aria-label="Date from 1800 to 2100">
   <label>Speed
     <select id="speed">
       <option value="1">1 day / s</option>
@@ -66,6 +66,7 @@
       <option value="1826.25">5 years / s</option>
     </select>
   </label>
+  <button id="earliest" type="button" aria-label="Go to the start, 1800">1800</button>
   <button id="today" type="button">Today</button>
 </div>
 
