@@ -3,6 +3,10 @@
 An interactive map of the solar system's asteroids and comets: about 1.6 million
 objects, moving through time, in the browser.
 
+![The flat map: rings of asteroids around the Sun, coloured by type, with planets and larger objects named](docs/2d.jpg)
+
+![The 3D view, tilted to show the thickness of the belt, with the orbit of Pallas cutting through it](docs/3d.jpg)
+
 There is nothing to install and no build step. It is plain JavaScript and WebGL2,
 plus one Python script (standard library only) that fetches the data.
 
@@ -81,3 +85,11 @@ and JPL's [approximate planet positions](https://ssd.jpl.nasa.gov/planets/approx
 Inspired by Eleanor Lutz's
 [An Orbit Map of the Solar System](https://github.com/eleanorlutz/asteroids_atlas_of_space);
 no code or artwork from it is used here.
+
+## Licence
+
+[CC0 1.0](LICENSE): public domain, do whatever you like with it, no credit needed.
+The code was written by Claude, Anthropic's AI model, at the repo owner's direction.
+
+The asteroid data isn't part of this repo. JPL considers it public domain and
+[recommends citing it](https://ssd.jpl.nasa.gov/faq.html) as the source.
